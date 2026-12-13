@@ -11,6 +11,8 @@ Initial release.
 
 ### Added
 
+- `taskcard init` refuses targets whose symlinks resolve outside the project (or `$HOME` with
+  `--global`), skips them, exits non-zero, and writes via temp file + rename.
 - Agent support: `plugin.json` is now an Agent Plugins 1.0 manifest (Codex and Kiro Powers), plus
   `qwen-extension.json` and `QWEN.md` for Qwen Code. README lists install and auto-use for every agent.
 - `taskcard init` writes `.cursor/rules/taskcard.mdc`, `.windsurf/rules/taskcard.md`,

@@ -192,7 +192,48 @@ fn whole(front: &str) -> String {
     format!("{front}{BLOCK}\n")
 }
 
-/// Apply the block to every target; with `dry`, print instead of writing.
+/// Resolve `path` through symlinks (existing prefix canonicalized, missing tail appended) and
+/// require the result to stay inside canonical `root`. Dangling symlinks are refused.
+fn resolve_inside(path: &Path, root: &Path) -> Option<PathBuf> {
+    let mut tail = Vec::new();
+    let mut cur = path;
+    let base = loop {
+        if fs::symlink_metadata(cur).is_ok() {
+            break fs::canonicalize(cur).ok()?;
+        }
+        tail.push(cur.file_name()?);
+        cur = cur.parent()?;
+    };
+    let resolved = tail.iter().rev().fold(base, |p, n| p.join(n));
+    resolved.starts_with(root).then_some(resolved)
+}
+
+/// Write `text` to `path` via a temp file in the same directory, then rename.
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let dir = path.parent().context("no parent dir")?;
+    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let tmp = dir.join(format!(".taskcard-tmp-{}", std::process::id()));
+    // create_new (O_EXCL) never follows or reuses a pre-planted file or symlink at the temp name.
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .with_context(|| format!("create {}", tmp.display()))?;
+    f.write_all(text.as_bytes())
+        .with_context(|| format!("write {}", tmp.display()))?;
+    drop(f);
+    if let Ok(m) = fs::metadata(path) {
+        let _ = fs::set_permissions(&tmp, m.permissions());
+    }
+    fs::rename(&tmp, path)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+        .with_context(|| format!("write {}", path.display()))
+}
+
+/// Apply the block to every target; with `dry`, print instead of writing. Targets that resolve
+/// outside the root (cwd, or `home` with `global`) are refused and skipped; returns their count.
 pub fn run(
     cwd: &Path,
     home: &Path,
@@ -200,14 +241,28 @@ pub fn run(
     dry: bool,
     agents: &[String],
     out: &mut impl Write,
-) -> Result<()> {
+) -> Result<usize> {
     let files = targets(cwd, home, global, agents);
     if files.is_empty() {
         writeln!(out, "no agent files to write; nothing to do")?;
     }
+    let root_path = if global { home } else { cwd };
+    let root =
+        fs::canonicalize(root_path).with_context(|| format!("resolve {}", root_path.display()))?;
+    let mut refused = 0;
     for Target { path, front } in files {
-        let old = if path.is_file() {
-            fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?
+        let Some(real) = resolve_inside(&path, &root) else {
+            writeln!(
+                out,
+                "refusing {}: resolves outside {} (symlink?)",
+                path.display(),
+                root.display()
+            )?;
+            refused += 1;
+            continue;
+        };
+        let old = if real.is_file() {
+            fs::read_to_string(&real).with_context(|| format!("read {}", path.display()))?
         } else {
             String::new()
         };
@@ -217,14 +272,11 @@ pub fn run(
         } else if new == old {
             writeln!(out, "unchanged: {}", path.display())?;
         } else {
-            if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-            }
-            fs::write(&path, new).with_context(|| format!("write {}", path.display()))?;
+            write_atomic(&real, &new)?;
             writeln!(out, "updated: {}", path.display())?;
         }
     }
-    Ok(())
+    Ok(refused)
 }
 
 #[cfg(test)]
@@ -399,5 +451,55 @@ mod tests {
         assert!(h.join(".qwen/QWEN.md").is_file());
         assert!(!h.join(".cursor").exists());
         fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[cfg(unix)]
+    mod symlinks {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        #[test]
+        fn file_symlink_outside_is_refused() {
+            let (d, o) = (tmp("symf"), tmp("symf-out"));
+            fs::write(o.join("victim"), "secret\n").unwrap();
+            symlink(o.join("victim"), d.join("AGENTS.md")).unwrap();
+            let mut out = Vec::new();
+            let n = run(&d, &d, false, false, &[], &mut out).unwrap();
+            assert_eq!(n, 1);
+            assert!(String::from_utf8(out).unwrap().contains("refusing"));
+            assert_eq!(fs::read_to_string(o.join("victim")).unwrap(), "secret\n");
+        }
+
+        #[test]
+        fn parent_symlink_outside_is_refused_others_continue() {
+            let (d, o) = (tmp("symp"), tmp("symp-out"));
+            symlink(&o, d.join(".kiro")).unwrap();
+            fs::write(d.join("CLAUDE.md"), "x\n").unwrap();
+            let n = run(&d, &d, false, false, &[], &mut Vec::new()).unwrap();
+            assert_eq!(n, 1);
+            assert!(fs::read_dir(&o).unwrap().next().is_none());
+            assert!(
+                fs::read_to_string(d.join("CLAUDE.md"))
+                    .unwrap()
+                    .contains(BEGIN)
+            );
+        }
+
+        #[test]
+        fn symlink_inside_root_is_followed() {
+            let d = tmp("symin");
+            fs::create_dir_all(d.join("dots")).unwrap();
+            fs::write(d.join("dots/real.md"), "mine\n").unwrap();
+            symlink(d.join("dots/real.md"), d.join("CLAUDE.md")).unwrap();
+            let n = run(&d, &d, false, false, &[], &mut Vec::new()).unwrap();
+            assert_eq!(n, 0);
+            assert!(
+                fs::symlink_metadata(d.join("CLAUDE.md"))
+                    .unwrap()
+                    .is_symlink()
+            );
+            let t = fs::read_to_string(d.join("dots/real.md")).unwrap();
+            assert_eq!(t, format!("mine\n\n{BLOCK}\n"));
+        }
     }
 }
