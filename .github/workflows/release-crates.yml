@@ -1,0 +1,31 @@
+name: release-crates
+# Publish to crates.io on a version tag (same trigger as the dist release; a release created with GITHUB_TOKEN
+# would not trigger `on: release`). Skipped when CARGO_REGISTRY_TOKEN is not set.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+        with:
+          toolchain: stable
+      - name: publish taskcard, then taskcard-kit
+        run: |
+          set -eu
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "CARGO_REGISTRY_TOKEN not set: skipping crates.io publish"
+            exit 0
+          fi
+          cargo publish -p taskcard
+          cargo publish -p taskcard-kit
