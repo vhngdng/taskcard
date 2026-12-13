@@ -35,6 +35,25 @@ numbers, and how to reproduce: [bench/README.md](bench/README.md).
 
 ## Install
 
+### Every agent at a glance
+
+| Agent | Install | Auto-use |
+|---|---|---|
+| Claude Code | `claude plugin marketplace add vhngdng/taskcard` then `claude plugin install taskcard@taskcard` | Skill loads by description; `taskcard init --global` adds an always-on rule to `~/.claude/CLAUDE.md` |
+| Codex | `codex plugin marketplace add vhngdng/taskcard`, then install `taskcard` from the plugin list | Skill by description; `init --global` writes `~/.codex/AGENTS.md`, `init` writes `AGENTS.md` |
+| Gemini CLI | `gemini extensions install https://github.com/vhngdng/taskcard` | Extension context (`GEMINI.md`); `init` for an always-on rule |
+| Qwen Code | `qwen extensions install https://github.com/vhngdng/taskcard` | Extension context (`QWEN.md`) and skill; `init --global` writes `~/.qwen/QWEN.md` |
+| Antigravity (agy) | `agy plugin install https://github.com/vhngdng/taskcard.git` | Skill by description |
+| Kiro | IDE: Powers, "Import power from a repository URL", paste the repo URL. Or `npx skills add vhngdng/taskcard -a kiro-cli` | Power activates on keywords; `init --agents kiro` writes `.kiro/steering/taskcard.md` (`inclusion: always`) |
+| Cursor | `npx skills add vhngdng/taskcard -a cursor` | `init --agents cursor` writes `.cursor/rules/taskcard.mdc` (`alwaysApply: true`) |
+| Windsurf | `npx skills add vhngdng/taskcard -a windsurf` | `init --agents windsurf` writes `.windsurf/rules/taskcard.md` (`trigger: always_on`) |
+| GitHub Copilot | `npx skills add vhngdng/taskcard -a github-copilot` | `init --agents copilot` adds the rule to `.github/copilot-instructions.md` |
+| OpenCode | `npx skills add vhngdng/taskcard -a opencode` | `init` writes `AGENTS.md`; `init --global --agents opencode` writes `~/.config/opencode/AGENTS.md` |
+| 70+ others | `npx skills add vhngdng/taskcard` | Skill by description; `init` for an AGENTS.md rule |
+
+The CLI itself (`taskcard`) must be on `PATH` for every row: see the binary installers below.
+Cursor, Windsurf and Copilot have no global rules file, so `init --global` skips them.
+
 ### Skills (Codex, Claude Code, Cursor, 70+ agents)
 
 ```sh
@@ -52,6 +71,21 @@ claude plugin install taskcard@taskcard
 
 ```sh
 gemini extensions install https://github.com/vhngdng/taskcard
+```
+
+### Codex plugin
+
+```sh
+codex plugin marketplace add vhngdng/taskcard
+```
+
+The repo root `plugin.json` is an [Agent Plugins](https://agent-plugins.org) manifest; Codex reads it
+(or `.claude-plugin/marketplace.json`) and loads `skills/`. Kiro Powers read the same manifest.
+
+### Qwen Code extension
+
+```sh
+qwen extensions install https://github.com/vhngdng/taskcard
 ```
 
 ### Antigravity (agy) plugin
@@ -100,8 +134,16 @@ After installing, run once:
 
 ```sh
 taskcard init --global   # adds a short rule to ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md, ~/.qwen/QWEN.md (only for CLIs you have)
-taskcard init            # same rule in this project's AGENTS.md / CLAUDE.md / GEMINI.md
+taskcard init            # same rule in this project's AGENTS.md / CLAUDE.md / GEMINI.md / QWEN.md
+taskcard init --agents cursor,windsurf,copilot,kiro   # create those tools' rule files (or `all`)
 ```
+
+Without `--agents`, `init` also writes `.cursor/rules/taskcard.mdc`, `.windsurf/rules/taskcard.md` and
+`.kiro/steering/taskcard.md` when `.cursor/`, `.windsurf/` or `.kiro/` already exists, and appends to
+`.github/copilot-instructions.md` when it (or `.github/instructions/`) exists. `--global` also covers
+`~/.kiro/steering/taskcard.md` and `~/.config/opencode/AGENTS.md` when those tools are present. Files that
+are wholly ours (Cursor, Windsurf, Kiro) are rewritten in full; shared files (AGENTS.md, CLAUDE.md,
+copilot-instructions.md, ...) only get the marked block.
 
 The rule tells each agent to write a card and to pass only `Read your card: taskcard show <run> <task>`
 whenever it hands work to another agent or subagent. The rule sits between `<!-- taskcard:begin -->` and
@@ -111,7 +153,7 @@ whenever it hands work to another agent or subagent. The rule sits between `<!--
 ## Usage
 
 ```sh
-taskcard init [--global] [--dry-run]         # add the "use task cards" rule to agent instruction files
+taskcard init [--global] [--dry-run] [--agents a,b|all]  # add the "use task cards" rule to agent instruction files
 taskcard new <run> <task> [--from <file|->]  # create card + facts.md if missing; prints the path
 taskcard show <run> <task>                   # facts.md then the card (what a worker reads)
 taskcard lint <run> <task> | <file>          # exit 1 on >120 lines, missing sections, secrets

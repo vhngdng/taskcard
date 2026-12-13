@@ -11,6 +11,11 @@ Initial release.
 
 ### Added
 
+- Agent support: `plugin.json` is now an Agent Plugins 1.0 manifest (Codex and Kiro Powers), plus
+  `qwen-extension.json` and `QWEN.md` for Qwen Code. README lists install and auto-use for every agent.
+- `taskcard init` writes `.cursor/rules/taskcard.mdc`, `.windsurf/rules/taskcard.md`,
+  `.kiro/steering/taskcard.md` and `.github/copilot-instructions.md`; `--global` adds
+  `~/.kiro/steering/taskcard.md` and `~/.config/opencode/AGENTS.md`; new `--agents a,b|all` flag.
 - `taskcard` CLI: `new`, `show`, `lint`, `fact`, `path`, `list`. Cards have six required sections
   (Goal, Files, Context, Decisions, Constraints, Done when), a 120-line cap, and a secret-pattern
   lint. Each run has an append-only shared `facts.md`. Store: `$TASKCARD_HOME` or
