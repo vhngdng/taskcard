@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod completions;
 mod init;
 
 use anyhow::{Context, Result, bail};
@@ -28,6 +29,8 @@ Usage:
   taskcard list [<run>]                        List runs, or the cards in a run
   taskcard init [--global] [--dry-run] [--agents a,b|all]
                                                Add the usage block to agent rule files (idempotent)
+  taskcard cheatsheet                          Print a compact cheatsheet
+  taskcard completions <zsh|bash|fish>         Print a shell completion script
 
 Cards live in $TASKCARD_HOME or ~/.agents/context/<run>/<task>.md.
 Run and task names must match [a-z0-9-]{1,64}.
@@ -74,6 +77,8 @@ enum Command {
         dry: bool,
         agents: Vec<String>,
     },
+    Cheatsheet,
+    Completions(String),
 }
 
 #[derive(Debug)]
@@ -86,7 +91,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match parse(&args) {
         Ok(None) => {
-            print!("{USAGE}");
+            print!("{USAGE}\n{}", completions::CHEATSHEET);
             ExitCode::SUCCESS
         }
         Ok(Some(cmd)) => match run(cmd) {
@@ -110,6 +115,11 @@ fn parse(args: &[String]) -> Result<Option<Command>> {
     let rest = &args[1..];
     match first.as_str() {
         "help" | "--help" | "-h" => Ok(None),
+        "cheatsheet" if rest.is_empty() => Ok(Some(Command::Cheatsheet)),
+        "completions" => match rest {
+            [shell] => Ok(Some(Command::Completions(shell.clone()))),
+            _ => bail!("usage: taskcard completions <zsh|bash|fish>"),
+        },
         "init" => {
             const USAGE: &str = "usage: taskcard init [--global] [--dry-run] [--agents a,b|all]";
             let (mut global, mut dry, mut agents) = (false, false, Vec::new());
@@ -208,6 +218,17 @@ fn pair<'a>(rest: &'a [String], usage: &str) -> Result<(&'a str, &'a str)> {
 }
 
 fn run(cmd: Command) -> Result<ExitCode> {
+    match &cmd {
+        Command::Cheatsheet => {
+            print!("{}", completions::CHEATSHEET);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Completions(shell) => {
+            print!("{}", completions::script(shell)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
     if let Command::Init {
         global,
         dry,
@@ -269,7 +290,9 @@ fn run(cmd: Command) -> Result<ExitCode> {
         Command::Path { run, task } => {
             println!("{}", card_path(&root, &run, &task)?.display());
         }
-        Command::Init { .. } => unreachable!("handled before the card root is resolved"),
+        Command::Init { .. } | Command::Cheatsheet | Command::Completions(_) => {
+            unreachable!("handled before the card root is resolved")
+        }
         Command::List { run } => {
             for name in list_names(&root, run.as_deref())? {
                 println!("{name}");
@@ -546,6 +569,8 @@ fn list_names(root: &Path, run: Option<&str>) -> Result<Vec<String>> {
                         .map(|s| s.to_string_lossy().into_owned());
                     stem.unwrap_or(name)
                 })
+                // Hand-made files in the cards dir must never reach shell completion as-is.
+                .filter(|stem| valid_name(stem))
                 .collect())
         }
     }
@@ -1015,6 +1040,18 @@ mod tests {
         let tmp = Tmp::new("list-facts");
         cmd_new(&tmp.0, "demo", "t1", None).unwrap();
         assert_eq!(list_names(&tmp.0, Some("demo")).unwrap(), ["t1"]);
+    }
+
+    #[test]
+    fn list_cards_drops_hand_made_shell_names() {
+        // Completion scripts feed these names to a shell; a crafted file name must never come back.
+        let tmp = Tmp::new("list-crafted");
+        cmd_new(&tmp.0, "demo", "ok", None).unwrap();
+        let dir = tmp.0.join("demo");
+        for bad in ["$(touch pwned).md", "a;b.md", "UP.md", "x y.md"] {
+            fs::write(dir.join(bad), "x").unwrap();
+        }
+        assert_eq!(list_names(&tmp.0, Some("demo")).unwrap(), ["ok"]);
     }
 
     #[test]
