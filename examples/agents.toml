@@ -1,0 +1,56 @@
+# Example agents.toml for agent-kit (crate taskcard-kit).
+# Copy it, edit the lists for your own setup, then:
+#   agent-kit install --manifest agents.toml --dry-run   # preview; changes nothing
+#   agent-kit install --manifest agents.toml             # apply
+#   agent-kit export  --manifest agents.toml             # snapshot [export] paths
+#
+# Install commands below are the official ones from each project's README.
+
+# Claude plugin marketplaces to add.
+[[marketplace]]
+name = "superpowers-marketplace"
+source = "obra/superpowers-marketplace"
+
+[[marketplace]]
+name = "taskcard"
+source = "vhngdng/taskcard"
+
+# Claude plugins to install (id = <plugin>@<marketplace>).
+[[plugin]]
+id = "superpowers@superpowers-marketplace"
+scope = "user"
+
+[[plugin]]
+id = "taskcard@taskcard"
+scope = "user"
+
+# Agent CLIs: presence check plus per-OS install command.
+[[tool]]
+name = "claude"
+check = "command -v claude"
+install.macos = "curl -fsSL https://claude.ai/install.sh | bash"
+install.linux = "curl -fsSL https://claude.ai/install.sh | bash"
+
+[[tool]]
+name = "codex"
+check = "command -v codex"
+install.macos = "npm install -g @openai/codex"
+install.linux = "npm install -g @openai/codex"
+
+[[tool]]
+name = "qwen"
+check = "command -v qwen"
+install.macos = "npm install -g @qwen-code/qwen-code@latest"
+install.linux = "npm install -g @qwen-code/qwen-code@latest"
+
+[[tool]]
+name = "gemini"
+check = "command -v gemini"
+install.macos = "npm install -g @google/gemini-cli"
+install.linux = "npm install -g @google/gemini-cli"
+
+# What `agent-kit export` snapshots (home-relative paths) and what it never copies.
+[export]
+paths = [".claude/agents", ".claude/skills", ".codex/AGENTS.md", ".gemini/GEMINI.md", ".qwen/QWEN.md"]
+never = ["*token*", "*secret*", "*.env", ".credentials*", "settings.local.json"]
+workspace = ""

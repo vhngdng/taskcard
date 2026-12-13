@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "taskcard",
+  "description": "Lean shared context for multi-agent work: one short task card per worker, shared facts per run, plus agent-kit, a requirements.txt-style installer for agent setups.",
+  "owner": {
+    "name": "taskcard contributors"
+  },
+  "plugins": [
+    {
+      "name": "taskcard",
+      "description": "One short task card per worker instead of the whole conversation: taskcard CLI skill with lint and shared facts.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

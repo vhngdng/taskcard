@@ -1,0 +1,11 @@
+tmp/
+target/
+.DS_Store
+.gitleaks-report.json
+.manifest.tsv
+.mp-existing
+.pl-existing
+.files.lst
+*.kit-tmp
+.handoff-progress-kit.md
+bench/out/

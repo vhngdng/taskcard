@@ -1,0 +1,13 @@
+{
+  "name": "taskcard",
+  "version": "0.1.0",
+  "description": "Lean task cards for multi-agent work: one short card per worker instead of the whole conversation, with shared append-only facts per run.",
+  "author": {
+    "name": "taskcard contributors"
+  },
+  "homepage": "https://github.com/vhngdng/taskcard",
+  "repository": "https://github.com/vhngdng/taskcard",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["taskcard", "multi-agent", "context", "productivity"],
+  "skills": "./skills/"
+}
