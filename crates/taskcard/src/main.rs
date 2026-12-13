@@ -26,7 +26,8 @@ Usage:
   taskcard fact <run> \"<text>\"                 Append \"- <UTC date> <text>\" to facts.md (one line, max 300 chars)
   taskcard path <run> <task>                   Print the card path
   taskcard list [<run>]                        List runs, or the cards in a run
-  taskcard init [--global] [--dry-run]         Add the usage block to AGENTS.md/CLAUDE.md/... (idempotent)
+  taskcard init [--global] [--dry-run] [--agents a,b|all]
+                                               Add the usage block to agent rule files (idempotent)
 
 Cards live in $TASKCARD_HOME or ~/.agents/context/<run>/<task>.md.
 Run and task names must match [a-z0-9-]{1,64}.
@@ -71,6 +72,7 @@ enum Command {
     Init {
         global: bool,
         dry: bool,
+        agents: Vec<String>,
     },
 }
 
@@ -109,15 +111,28 @@ fn parse(args: &[String]) -> Result<Option<Command>> {
     match first.as_str() {
         "help" | "--help" | "-h" => Ok(None),
         "init" => {
-            let (mut global, mut dry) = (false, false);
-            for a in rest {
+            const USAGE: &str = "usage: taskcard init [--global] [--dry-run] [--agents a,b|all]";
+            let (mut global, mut dry, mut agents) = (false, false, Vec::new());
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
                 match a.as_str() {
                     "--global" => global = true,
                     "--dry-run" => dry = true,
-                    _ => bail!("usage: taskcard init [--global] [--dry-run]"),
+                    "--agents" => {
+                        let Some(list) = it.next() else { bail!(USAGE) };
+                        agents = init::parse_agents(list)?;
+                    }
+                    other => match other.strip_prefix("--agents=") {
+                        Some(list) => agents = init::parse_agents(list)?,
+                        None => bail!(USAGE),
+                    },
                 }
             }
-            Ok(Some(Command::Init { global, dry }))
+            Ok(Some(Command::Init {
+                global,
+                dry,
+                agents,
+            }))
         }
         "new" => {
             let mut from = None;
@@ -193,7 +208,12 @@ fn pair<'a>(rest: &'a [String], usage: &str) -> Result<(&'a str, &'a str)> {
 }
 
 fn run(cmd: Command) -> Result<ExitCode> {
-    if let Command::Init { global, dry } = cmd {
+    if let Command::Init {
+        global,
+        dry,
+        agents,
+    } = cmd
+    {
         let home = env::var("HOME").unwrap_or_default();
         let cwd = env::current_dir().context("current dir")?;
         init::run(
@@ -201,6 +221,7 @@ fn run(cmd: Command) -> Result<ExitCode> {
             Path::new(&home),
             global,
             dry,
+            &agents,
             &mut io::stdout().lock(),
         )?;
         return Ok(ExitCode::SUCCESS);
@@ -1062,9 +1083,26 @@ mod tests {
             parse(&init).unwrap(),
             Some(Command::Init {
                 global: true,
-                dry: true
-            })
+                dry: true,
+                ref agents
+            }) if agents.is_empty()
         ));
+        for form in [
+            &["--agents", "cursor,kiro"][..],
+            &["--agents=cursor,kiro"][..],
+        ] {
+            let mut v: Vec<String> = vec!["init".to_owned()];
+            v.extend(form.iter().map(|s| (*s).to_owned()));
+            assert!(matches!(
+                parse(&v).unwrap(),
+                Some(Command::Init { ref agents, .. }) if agents == &["cursor", "kiro"]
+            ));
+        }
+        for bad in [&["--agents"][..], &["--agents", "vim"][..]] {
+            let mut v: Vec<String> = vec!["init".to_owned()];
+            v.extend(bad.iter().map(|s| (*s).to_owned()));
+            assert!(parse(&v).is_err());
+        }
         let bad: Vec<String> = ["init", "--x"].iter().map(|s| (*s).to_owned()).collect();
         assert!(parse(&bad).is_err());
     }
