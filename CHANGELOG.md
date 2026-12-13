@@ -11,6 +11,8 @@ Initial release.
 
 ### Added
 
+- `taskcard cheatsheet` (also shown by `help` and `-h`), `taskcard completions <zsh|bash|fish>`,
+  and a `/taskcard` Claude Code slash command (`commands/taskcard.md`).
 - `taskcard init` refuses targets whose symlinks resolve outside the project (or `$HOME` with
   `--global`), skips them, exits non-zero, and writes via temp file + rename.
 - Agent support: `plugin.json` is now an Agent Plugins 1.0 manifest (Codex and Kiro Powers), plus

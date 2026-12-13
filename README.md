@@ -128,6 +128,14 @@ cargo install taskcard taskcard-kit
 cargo install --git https://github.com/vhngdng/taskcard taskcard
 ```
 
+### Shell completions
+
+```sh
+taskcard completions zsh > "${fpath[1]}/_taskcard"                      # zsh
+taskcard completions bash > ~/.local/share/bash-completion/completions/taskcard   # bash
+taskcard completions fish > ~/.config/fish/completions/taskcard.fish    # fish
+```
+
 ## Make your agents use it automatically
 
 After installing, run once:
