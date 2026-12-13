@@ -216,7 +216,7 @@ fn run(cmd: Command) -> Result<ExitCode> {
     {
         let home = env::var("HOME").unwrap_or_default();
         let cwd = env::current_dir().context("current dir")?;
-        init::run(
+        let refused = init::run(
             &cwd,
             Path::new(&home),
             global,
@@ -224,7 +224,11 @@ fn run(cmd: Command) -> Result<ExitCode> {
             &agents,
             &mut io::stdout().lock(),
         )?;
-        return Ok(ExitCode::SUCCESS);
+        return Ok(if refused == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
     }
     let root = root_dir(
         env::var("TASKCARD_HOME")
