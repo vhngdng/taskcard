@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use crate::{init, secret_kind, valid_name, vault_dir};
 
 const MAX_BODY_LINES: usize = 400;
+const MAX_FILE_BYTES: u64 = 1_048_576;
 const MAX_LINE_CHARS: usize = 100;
 
 /// `<vault>/skills`, else `~/.agents/skills-cards`.
@@ -71,7 +72,13 @@ fn parse_skill(text: &str) -> Option<Parsed> {
     let body: Vec<&str> = lines.collect();
     Some(Parsed {
         name,
-        description: desc.split_whitespace().collect::<Vec<_>>().join(" "),
+        description: desc
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
         body: body.join("\n"),
     })
 }
@@ -93,6 +100,7 @@ pub fn import(dirs: &[String], out_dir: &Path, w: &mut impl io::Write) -> Result
         bail!("{} is a symlink; refusing to import", out_dir.display());
     }
     let (mut bad, mut done) = (0, 0);
+    let mut seen = std::collections::HashSet::new();
     for d in dirs {
         let Ok(rd) = fs::read_dir(d) else {
             writeln!(w, "skip unreadable dir {d}")?;
@@ -120,7 +128,12 @@ pub fn import(dirs: &[String], out_dir: &Path, w: &mut impl io::Write) -> Result
                 bad += 1;
                 continue;
             }
-            match import_one(&file, &dname, out_dir) {
+            if !valid_name(&dname) {
+                writeln!(w, "skip {dname}: bad dir name")?;
+                bad += 1;
+                continue;
+            }
+            match import_one(&file, &dname, out_dir, &mut seen) {
                 Ok(msg) => {
                     done += 1;
                     writeln!(w, "{msg}")?;
@@ -137,12 +150,23 @@ pub fn import(dirs: &[String], out_dir: &Path, w: &mut impl io::Write) -> Result
     Ok(bad)
 }
 
-fn import_one(file: &Path, dname: &str, out_dir: &Path) -> std::result::Result<String, String> {
+fn import_one(
+    file: &Path,
+    dname: &str,
+    out_dir: &Path,
+    seen: &mut std::collections::HashSet<String>,
+) -> std::result::Result<String, String> {
+    if fs::metadata(file).map_err(|e| e.to_string())?.len() > MAX_FILE_BYTES {
+        return Err("SKILL.md over 1 MB".into());
+    }
     let text = fs::read_to_string(file).map_err(|_unreadable| "unreadable".to_owned())?;
     let p = parse_skill(&text).ok_or("no frontmatter")?;
     let name = if p.name.is_empty() { dname } else { &p.name };
     if !valid_name(name) {
         return Err("bad name".into());
+    }
+    if !seen.insert(name.to_owned()) {
+        return Err(format!("duplicate card name {name}"));
     }
     let mut body: Vec<&str> = p.body.lines().collect();
     let cut = body.len() > MAX_BODY_LINES;
@@ -363,6 +387,28 @@ mod tests {
         let e = show(&out, "deplay").unwrap_err().to_string();
         assert!(e.contains("closest: deploy,"), "{e}");
         assert_eq!(e.matches(',').count(), 2);
+    }
+
+    #[test]
+    fn control_chars_dir_name_duplicates_and_size() {
+        let t = tmp("lows");
+        let (src, out) = (t.join("src"), t.join("out"));
+        mk(&src, "a", "x\u{1b}[31my", "b");
+        mk(&src, "Bad_Dir", "d", "b");
+        mk(&src, "dup1", "d", "b");
+        fs::write(
+            src.join("dup1/SKILL.md"),
+            "---\nname: a\ndescription: d\n---\nz\n",
+        )
+        .unwrap();
+        mk(&src, "huge", "d", &"x".repeat(1_100_000));
+        let mut o = Vec::new();
+        import(&[src.to_string_lossy().into_owned()], &out, &mut o).unwrap();
+        let o = String::from_utf8(o).unwrap();
+        assert!(o.contains("skip Bad_Dir: bad dir name"), "{o}");
+        assert!(o.contains("skip dup1: duplicate card name a"), "{o}");
+        assert!(o.contains("skip huge: SKILL.md over 1 MB"), "{o}");
+        assert_eq!(list(&out).unwrap().lines().next().unwrap(), "a - x[31my");
     }
 
     #[test]
