@@ -13,6 +13,8 @@ taskcard cheatsheet
   taskcard fact demo \"chose X over Y\"   append a dated line to facts.md
   taskcard path demo t1                 print the card path
   taskcard list demo                    runs, or the cards in a run
+  taskcard where                        print the card root directory
+  taskcard migrate --to-vault           copy old cards into the Obsidian vault (--dry-run)
   taskcard init                         add the usage block to agent rule files
   taskcard completions zsh              print a completion script (zsh|bash|fish)
 Card sections (max 120 lines):
@@ -23,10 +25,11 @@ init variants:
   --global          user-level files (~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ...)
   --agents a,b|all  only these agents (see taskcard help)
   --dry-run         print what would be written, change nothing
-Cards live in $TASKCARD_HOME or ~/.agents/context/<run>/<task>.md.
+Cards: $TASKCARD_HOME, else <vault>/taskcard, else ~/.agents/context/<run>/<task>.md.
 ";
 
-const COMMANDS: &str = "new show lint fact path list init cheatsheet completions help";
+const COMMANDS: &str =
+    "new show lint fact path list where migrate init cheatsheet completions help";
 
 /// Script for `shell` (`zsh`, `bash` or `fish`).
 pub fn script(shell: &str) -> Result<String> {

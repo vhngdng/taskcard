@@ -29,10 +29,13 @@ Usage:
   taskcard list [<run>]                        List runs, or the cards in a run
   taskcard init [--global] [--dry-run] [--agents a,b|all]
                                                Add the usage block to agent rule files (idempotent)
+  taskcard where                               Print the card root directory
+  taskcard migrate --to-vault [--dry-run]      Copy ~/.agents/context cards into the Obsidian vault (never deletes)
   taskcard cheatsheet                          Print a compact cheatsheet
   taskcard completions <zsh|bash|fish>         Print a shell completion script
 
-Cards live in $TASKCARD_HOME or ~/.agents/context/<run>/<task>.md.
+Cards live in $TASKCARD_HOME, else <vault>/taskcard (vault = $TASKCARD_VAULT or
+~/Workspace/Obsidian/AgentMemory, a real directory), else ~/.agents/context/<run>/<task>.md.
 Run and task names must match [a-z0-9-]{1,64}.
 ";
 
@@ -77,6 +80,10 @@ enum Command {
         dry: bool,
         agents: Vec<String>,
     },
+    Where,
+    Migrate {
+        dry: bool,
+    },
     Cheatsheet,
     Completions(String),
 }
@@ -108,6 +115,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "flat command table")]
 fn parse(args: &[String]) -> Result<Option<Command>> {
     let Some(first) = args.first() else {
         return Ok(None);
@@ -116,6 +124,17 @@ fn parse(args: &[String]) -> Result<Option<Command>> {
     match first.as_str() {
         "help" | "--help" | "-h" => Ok(None),
         "cheatsheet" if rest.is_empty() => Ok(Some(Command::Cheatsheet)),
+        "where" if rest.is_empty() => Ok(Some(Command::Where)),
+        "migrate" => match rest {
+            [a] if a == "--to-vault" => Ok(Some(Command::Migrate { dry: false })),
+            [a, b]
+                if (a == "--to-vault" && b == "--dry-run")
+                    || (a == "--dry-run" && b == "--to-vault") =>
+            {
+                Ok(Some(Command::Migrate { dry: true }))
+            }
+            _ => bail!("usage: taskcard migrate --to-vault [--dry-run]"),
+        },
         "completions" => match rest {
             [shell] => Ok(Some(Command::Completions(shell.clone()))),
             _ => bail!("usage: taskcard completions <zsh|bash|fish>"),
@@ -217,6 +236,7 @@ fn pair<'a>(rest: &'a [String], usage: &str) -> Result<(&'a str, &'a str)> {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "flat command dispatch")]
 fn run(cmd: Command) -> Result<ExitCode> {
     match &cmd {
         Command::Cheatsheet => {
@@ -256,9 +276,30 @@ fn run(cmd: Command) -> Result<ExitCode> {
             .ok()
             .filter(|s| !s.is_empty())
             .as_deref(),
+        env::var("TASKCARD_VAULT")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .as_deref(),
         env::var("HOME").ok().filter(|s| !s.is_empty()).as_deref(),
     )?;
     match cmd {
+        Command::Where => println!("{}", root.display()),
+        Command::Migrate { dry } => {
+            let home = env::var("HOME").unwrap_or_default();
+            let src = Path::new(&home).join(".agents").join("context");
+            let vault = vault_dir(
+                env::var("TASKCARD_VAULT")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .as_deref(),
+                Some(&home),
+            )
+            .context("no vault: set TASKCARD_VAULT or create ~/Workspace/Obsidian/AgentMemory")?;
+            let failed = migrate(&src, &vault.join("taskcard"), dry, &mut io::stdout().lock())?;
+            if failed > 0 {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Command::New { run, task, from } => {
             let path = cmd_new(&root, &run, &task, from.as_deref())?;
             println!("{}", path.display());
@@ -302,12 +343,128 @@ fn run(cmd: Command) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn root_dir(taskcard_home: Option<&str>, home: Option<&str>) -> Result<PathBuf> {
+fn root_dir(
+    taskcard_home: Option<&str>,
+    vault_env: Option<&str>,
+    home: Option<&str>,
+) -> Result<PathBuf> {
     if let Some(dir) = taskcard_home {
         return Ok(PathBuf::from(dir));
     }
+    if let Some(vault) = vault_dir(vault_env, home) {
+        let tc = vault.join("taskcard");
+        // A symlinked taskcard dir could redirect writes elsewhere: fall back.
+        if !fs::symlink_metadata(&tc).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Ok(tc);
+        }
+    }
     let home = home.context("neither TASKCARD_HOME nor HOME is set")?;
     Ok(Path::new(home).join(".agents").join("context"))
+}
+
+/// The vault, only when it is a real directory (a symlink is refused).
+fn vault_dir(vault_env: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let vault = match vault_env {
+        Some(v) => PathBuf::from(v),
+        None => Path::new(home?).join("Workspace/Obsidian/AgentMemory"),
+    };
+    let md = fs::symlink_metadata(&vault).ok()?;
+    (md.is_dir() && !md.file_type().is_symlink()).then_some(vault)
+}
+
+/// Copy `src/<run>/*.md` into `dst/<run>/`. Never deletes, never overwrites a newer file,
+/// skips symlinks, bad names and files with secret-like lines. Returns the skipped-unsafe count.
+fn migrate(src: &Path, dst: &Path, dry: bool, out: &mut impl io::Write) -> Result<usize> {
+    let mut bad = 0;
+    let Ok(runs) = fs::read_dir(src) else {
+        writeln!(out, "nothing to migrate: {} not found", src.display())?;
+        return Ok(0);
+    };
+    let mut runs: Vec<_> = runs.flatten().collect();
+    runs.sort_by_key(fs::DirEntry::file_name);
+    for run in runs {
+        let rname = run.file_name().to_string_lossy().into_owned();
+        let Ok(rmd) = fs::symlink_metadata(run.path()) else {
+            continue;
+        };
+        if !valid_name(&rname) || !rmd.is_dir() {
+            if rmd.file_type().is_symlink() {
+                writeln!(out, "skip symlink {rname}")?;
+                bad += 1;
+            }
+            continue;
+        }
+        let mut files: Vec<_> = fs::read_dir(run.path())?.flatten().collect();
+        files.sort_by_key(fs::DirEntry::file_name);
+        for f in files {
+            let fname = f.file_name().to_string_lossy().into_owned();
+            let Some(stem) = fname.strip_suffix(".md") else {
+                continue;
+            };
+            let label = format!("{rname}/{fname}");
+            let md = fs::symlink_metadata(f.path())?;
+            if md.file_type().is_symlink() {
+                writeln!(out, "skip symlink {label}")?;
+                bad += 1;
+                continue;
+            }
+            if !md.is_file() {
+                continue;
+            }
+            if !valid_name(stem) {
+                writeln!(out, "skip bad name {label}")?;
+                bad += 1;
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(f.path()) else {
+                writeln!(out, "skip unreadable {label}")?;
+                bad += 1;
+                continue;
+            };
+            if text.lines().any(|l| secret_kind(l).is_some()) {
+                writeln!(out, "skip secret-like {label}")?;
+                bad += 1;
+                continue;
+            }
+            let target = dst.join(&rname).join(&fname);
+            if let Ok(tmd) = fs::symlink_metadata(&target) {
+                if tmd.file_type().is_symlink() {
+                    writeln!(out, "skip symlink target {label}")?;
+                    bad += 1;
+                    continue;
+                }
+                if let (Ok(t), Ok(s)) = (tmd.modified(), md.modified())
+                    && t >= s
+                {
+                    writeln!(out, "skip newer target {label}")?;
+                    continue;
+                }
+            }
+            if dry {
+                writeln!(out, "would copy {label}")?;
+                continue;
+            }
+            let dir = dst.join(&rname);
+            if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+                writeln!(out, "skip symlink target dir {rname}")?;
+                bad += 1;
+                continue;
+            }
+            fs::create_dir_all(&dir)?;
+            let tmp = dir.join(format!(".{fname}.tmp"));
+            fs::write(&tmp, &text).with_context(|| format!("write {}", tmp.display()))?;
+            fs::rename(&tmp, &target)?;
+            writeln!(out, "copied {label}")?;
+        }
+    }
+    if !dry {
+        fs::create_dir_all(dst)?;
+        let marker = dst.join(".taskcard-native");
+        if !fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_symlink()) {
+            fs::write(&marker, "")?;
+        }
+    }
+    Ok(bad)
 }
 
 /// `[a-z0-9-]{1,64}` only, so names can never escape the root directory.
@@ -647,7 +804,7 @@ mod tests {
     #[test]
     fn root_prefers_taskcard_home() {
         assert_eq!(
-            root_dir(Some("/tmp/cards"), Some("/home/u")).unwrap(),
+            root_dir(Some("/tmp/cards"), None, Some("/home/u")).unwrap(),
             PathBuf::from("/tmp/cards")
         );
     }
@@ -655,10 +812,65 @@ mod tests {
     #[test]
     fn root_defaults_to_agents_context_under_home() {
         assert_eq!(
-            root_dir(None, Some("/home/u")).unwrap(),
+            root_dir(None, None, Some("/home/u")).unwrap(),
             PathBuf::from("/home/u/.agents/context")
         );
-        assert!(root_dir(None, None).is_err());
+        assert!(root_dir(None, None, None).is_err());
+    }
+
+    #[test]
+    fn vault_root_rules() {
+        let tmp = Tmp::new("vault");
+        let v = tmp.0.join("v");
+        fs::create_dir(&v).unwrap();
+        let vs = v.to_str();
+        assert_eq!(root_dir(None, vs, Some("/h")).unwrap(), v.join("taskcard"));
+        // TASKCARD_HOME still wins
+        assert_eq!(
+            root_dir(Some("/x"), vs, Some("/h")).unwrap(),
+            PathBuf::from("/x")
+        );
+        // missing vault: fallback
+        let gone = tmp.0.join("gone");
+        assert_eq!(
+            root_dir(None, gone.to_str(), Some("/h")).unwrap(),
+            PathBuf::from("/h/.agents/context")
+        );
+        // symlinked vault refused
+        let link = tmp.0.join("link");
+        std::os::unix::fs::symlink(&v, &link).unwrap();
+        assert_eq!(
+            root_dir(None, link.to_str(), Some("/h")).unwrap(),
+            PathBuf::from("/h/.agents/context")
+        );
+    }
+
+    #[test]
+    fn migrate_skips_newer_symlink_and_secret() {
+        let tmp = Tmp::new("migrate");
+        let (src, dst) = (tmp.0.join("src"), tmp.0.join("dst"));
+        fs::create_dir_all(src.join("r1")).unwrap();
+        fs::create_dir_all(dst.join("r1")).unwrap();
+        fs::write(src.join("r1/ok.md"), "## Goal\n").unwrap();
+        fs::write(src.join("r1/old.md"), "src\n").unwrap();
+        fs::write(dst.join("r1/old.md"), "newer\n").unwrap();
+        fs::write(src.join("r1/sec.md"), "token ghp_abcdef\n").unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", src.join("r1/ln.md")).unwrap();
+        let mut out = Vec::new();
+        let bad = migrate(&src, &dst, true, &mut out).unwrap();
+        assert!(!dst.join("r1/ok.md").exists() && !dst.join(".taskcard-native").exists());
+        assert_eq!(bad, 2);
+        let mut out = Vec::new();
+        migrate(&src, &dst, false, &mut out).unwrap();
+        let o = String::from_utf8(out).unwrap();
+        assert!(dst.join("r1/ok.md").exists() && dst.join(".taskcard-native").exists());
+        assert_eq!(
+            fs::read_to_string(dst.join("r1/old.md")).unwrap(),
+            "newer\n"
+        );
+        assert!(!dst.join("r1/sec.md").exists() && !dst.join("r1/ln.md").exists());
+        assert!(o.contains("skip secret-like r1/sec.md") && !o.contains("ghp_"));
+        assert!(src.join("r1/sec.md").exists());
     }
 
     #[test]
@@ -981,7 +1193,7 @@ mod tests {
     #[test]
     fn root_taskcard_home_wins_even_without_home() {
         assert_eq!(
-            root_dir(Some("rel/dir"), None).unwrap(),
+            root_dir(Some("rel/dir"), None, None).unwrap(),
             PathBuf::from("rel/dir")
         );
     }
@@ -989,7 +1201,7 @@ mod tests {
     #[test]
     fn new_under_taskcard_home_override_stays_inside_it() {
         let tmp = Tmp::new("override");
-        let root = root_dir(tmp.0.to_str(), Some("/nonexistent-home")).unwrap();
+        let root = root_dir(tmp.0.to_str(), None, Some("/nonexistent-home")).unwrap();
         let path = cmd_new(&root, "demo", "t1", None).unwrap();
         assert!(path.starts_with(&tmp.0));
     }

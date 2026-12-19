@@ -26,7 +26,7 @@ numbers, and how to reproduce: [bench/README.md](bench/README.md).
 
 ## How it works
 
-- Cards live in `$TASKCARD_HOME` or `~/.agents/context/<run>/<task>.md`; each run has a shared
+- Cards live in `$TASKCARD_HOME`, else `<vault>/taskcard` (vault = `$TASKCARD_VAULT` or `~/Workspace/Obsidian/AgentMemory`, a real directory, never a symlink), else `~/.agents/context/<run>/<task>.md`. `taskcard where` prints the root; `taskcard migrate --to-vault [--dry-run]` copies old cards into the vault (never deletes, never overwrites newer files, skips symlinks and files with secret-like lines); each run has a shared
   `facts.md` that every worker reads and extends.
 - A card has six sections — **Goal, Files, Context, Decisions, Constraints, Done when** — and at
   most 120 lines.

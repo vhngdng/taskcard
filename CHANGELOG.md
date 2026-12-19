@@ -11,6 +11,7 @@ Initial release.
 
 ### Added
 
+- Native Obsidian vault store (`<vault>/taskcard`), `taskcard where`, and `taskcard migrate --to-vault [--dry-run]`.
 - `taskcard cheatsheet` (also shown by `help` and `-h`), `taskcard completions <zsh|bash|fish>`,
   and a `/taskcard` Claude Code slash command (`commands/taskcard.md`).
 - `taskcard init` refuses targets whose symlinks resolve outside the project (or `$HOME` with
