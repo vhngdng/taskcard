@@ -15,6 +15,7 @@ taskcard cheatsheet
   taskcard list demo                    runs, or the cards in a run
   taskcard where                        print the card root directory
   taskcard migrate --to-vault           copy old cards into the Obsidian vault (--dry-run)
+  taskcard skill list                   skill index; `skill show <name>`, `skill import <dir>...`
   taskcard init                         add the usage block to agent rule files
   taskcard completions zsh              print a completion script (zsh|bash|fish)
 Card sections (max 120 lines):
@@ -29,7 +30,7 @@ Cards: $TASKCARD_HOME, else <vault>/taskcard, else ~/.agents/context/<run>/<task
 ";
 
 const COMMANDS: &str =
-    "new show lint fact path list where migrate init cheatsheet completions help";
+    "new show lint fact path list where migrate skill init cheatsheet completions help";
 
 /// Script for `shell` (`zsh`, `bash` or `fish`).
 pub fn script(shell: &str) -> Result<String> {

@@ -16,6 +16,7 @@ When you hand a task to another agent or subagent, write a task card first:
 run `taskcard lint`, and put only `Read your card: taskcard show <run> <task>` in the worker prompt.
 Record shared decisions with `taskcard fact <run> \"...\"`.
 As a worker, read only your card and facts; do not ask for the whole conversation.
+Skills: run `taskcard skill list`, then `taskcard skill show <name>` only when a task matches.
 <!-- taskcard:end -->";
 
 /// Return `text` with the block replaced in place, or appended when no marker pair exists.
@@ -219,8 +220,11 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
         .create_new(true)
         .open(&tmp)
         .with_context(|| format!("create {}", tmp.display()))?;
-    f.write_all(text.as_bytes())
-        .with_context(|| format!("write {}", tmp.display()))?;
+    if let Err(e) = f.write_all(text.as_bytes()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", tmp.display()));
+    }
     drop(f);
     if let Ok(m) = fs::metadata(path) {
         let _ = fs::set_permissions(&tmp, m.permissions());
@@ -296,7 +300,7 @@ mod tests {
 
     #[test]
     fn block_is_short() {
-        assert!(BLOCK.lines().count() <= 8);
+        assert!(BLOCK.lines().count() <= 9);
     }
 
     #[test]

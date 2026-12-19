@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Initial release.
 
+- `taskcard skill import|list|show`: skill cards as plain CLI output for every agent; `init` block gains the skill lines.
+- `migrate` writes the native marker even when `~/.agents/context` is missing; `write_atomic` removes its temp file when the write fails.
+
 ### Added
 
 - Native Obsidian vault store (`<vault>/taskcard`), `taskcard where`, and `taskcard migrate --to-vault [--dry-run]`.

@@ -262,3 +262,7 @@ Dual-licensed under either of:
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option.
+
+## Skill cards
+
+`taskcard skill import <dir>...` turns each `<dir>/<name>/SKILL.md` into a plain-text card in `<vault>/skills` (else `~/.agents/skills-cards`) and rebuilds `INDEX.md` (one line per skill, max 100 chars). `taskcard skill list` prints the index; `taskcard skill show <name>` prints one card (unknown name: exit 1 with the closest 3). Any agent can use them the same way, because it is plain CLI output. Symlinks, bad names and secret-like files are skipped; bodies are cut at 400 lines. `taskcard init` adds the two skill lines to each agent's rule block.
