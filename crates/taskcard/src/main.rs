@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod completions;
 mod init;
+mod skill;
 
 use anyhow::{Context, Result, bail};
 
@@ -31,6 +32,9 @@ Usage:
                                                Add the usage block to agent rule files (idempotent)
   taskcard where                               Print the card root directory
   taskcard migrate --to-vault [--dry-run]      Copy ~/.agents/context cards into the Obsidian vault (never deletes)
+  taskcard skill import <dir>...               Import <dir>/<name>/SKILL.md as plain-text skill cards
+  taskcard skill list                          Print the skill index (one line per skill)
+  taskcard skill show <name>                   Print one skill card
   taskcard cheatsheet                          Print a compact cheatsheet
   taskcard completions <zsh|bash|fish>         Print a shell completion script
 
@@ -86,6 +90,14 @@ enum Command {
     },
     Cheatsheet,
     Completions(String),
+    Skill(SkillCmd),
+}
+
+#[derive(Debug)]
+enum SkillCmd {
+    Import(Vec<String>),
+    List,
+    Show(String),
 }
 
 #[derive(Debug)]
@@ -134,6 +146,14 @@ fn parse(args: &[String]) -> Result<Option<Command>> {
                 Ok(Some(Command::Migrate { dry: true }))
             }
             _ => bail!("usage: taskcard migrate --to-vault [--dry-run]"),
+        },
+        "skill" => match rest {
+            [c, dirs @ ..] if c == "import" && !dirs.is_empty() => {
+                Ok(Some(Command::Skill(SkillCmd::Import(dirs.to_vec()))))
+            }
+            [c] if c == "list" => Ok(Some(Command::Skill(SkillCmd::List))),
+            [c, n] if c == "show" => Ok(Some(Command::Skill(SkillCmd::Show(n.clone())))),
+            _ => bail!("usage: taskcard skill import <dir>... | list | show <name>"),
         },
         "completions" => match rest {
             [shell] => Ok(Some(Command::Completions(shell.clone()))),
@@ -247,6 +267,24 @@ fn run(cmd: Command) -> Result<ExitCode> {
             print!("{}", completions::script(shell)?);
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Skill(sc) => {
+            let home = env::var("HOME").ok().filter(|s| !s.is_empty());
+            let vault = env::var("TASKCARD_VAULT").ok().filter(|s| !s.is_empty());
+            let dir = skill::skills_dir(vault.as_deref(), home.as_deref())?;
+            match sc {
+                SkillCmd::Import(dirs) => {
+                    let bad = skill::import(dirs, &dir, &mut io::stdout().lock())?;
+                    return Ok(if bad == 0 {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    });
+                }
+                SkillCmd::List => print!("{}", skill::list(&dir)?),
+                SkillCmd::Show(n) => print!("{}", skill::show(&dir, n)?),
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => {}
     }
     if let Command::Init {
@@ -334,7 +372,10 @@ fn run(cmd: Command) -> Result<ExitCode> {
         Command::Path { run, task } => {
             println!("{}", card_path(&root, &run, &task)?.display());
         }
-        Command::Init { .. } | Command::Cheatsheet | Command::Completions(_) => {
+        Command::Init { .. }
+        | Command::Cheatsheet
+        | Command::Completions(_)
+        | Command::Skill(_) => {
             unreachable!("handled before the card root is resolved")
         }
         Command::List { run } => {
@@ -392,11 +433,12 @@ fn migrate(src: &Path, dst: &Path, dry: bool, out: &mut impl io::Write) -> Resul
     if fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
         bail!("{} is a symlink; refusing to migrate", dst.display());
     }
-    let Ok(runs) = fs::read_dir(src) else {
+    let mut runs: Vec<_> = if let Ok(rd) = fs::read_dir(src) {
+        rd.flatten().collect()
+    } else {
         writeln!(out, "nothing to migrate: {} not found", src.display())?;
-        return Ok(0);
+        Vec::new()
     };
-    let mut runs: Vec<_> = runs.flatten().collect();
     runs.sort_by_key(fs::DirEntry::file_name);
     for run in runs {
         let rname = run.file_name().to_string_lossy().into_owned();
@@ -904,6 +946,16 @@ mod tests {
         .unwrap();
         assert!(migrate(&src, &dst, false, &mut Vec::new()).is_err());
         assert!(!victim.exists());
+    }
+
+    #[test]
+    fn migrate_writes_marker_when_src_missing_but_not_on_dry_run() {
+        let tmp = Tmp::new("migrate3");
+        let dst = tmp.0.join("dst");
+        migrate(&tmp.0.join("none"), &dst, true, &mut Vec::new()).unwrap();
+        assert!(!dst.join(".taskcard-native").exists());
+        migrate(&tmp.0.join("none"), &dst, false, &mut Vec::new()).unwrap();
+        assert!(dst.join(".taskcard-native").exists());
     }
 
     #[test]
