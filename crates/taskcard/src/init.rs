@@ -209,7 +209,7 @@ fn resolve_inside(path: &Path, root: &Path) -> Option<PathBuf> {
 }
 
 /// Write `text` to `path` via a temp file in the same directory, then rename.
-fn write_atomic(path: &Path, text: &str) -> Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let dir = path.parent().context("no parent dir")?;
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let tmp = dir.join(format!(".taskcard-tmp-{}", std::process::id()));

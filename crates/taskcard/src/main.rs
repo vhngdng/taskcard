@@ -286,6 +286,9 @@ fn run(cmd: Command) -> Result<ExitCode> {
         Command::Where => println!("{}", root.display()),
         Command::Migrate { dry } => {
             let home = env::var("HOME").unwrap_or_default();
+            if home.is_empty() {
+                bail!("HOME is not set");
+            }
             let src = Path::new(&home).join(".agents").join("context");
             let vault = vault_dir(
                 env::var("TASKCARD_VAULT")
@@ -354,7 +357,14 @@ fn root_dir(
     if let Some(vault) = vault_dir(vault_env, home) {
         let tc = vault.join("taskcard");
         // A symlinked taskcard dir could redirect writes elsewhere: fall back.
-        if !fs::symlink_metadata(&tc).is_ok_and(|m| m.file_type().is_symlink()) {
+        if fs::symlink_metadata(&tc).is_ok_and(|m| m.file_type().is_symlink()) {
+            eprintln!(
+                "warning: {} is a symlink; using ~/.agents/context",
+                tc.display()
+            );
+        } else if fs::symlink_metadata(tc.join(".taskcard-native")).is_ok_and(|m| m.is_file()) {
+            // Only after `migrate`: obsidian-sync mirrors ~/.agents/context into the vault
+            // with rsync --delete, so an unmigrated vault dir would lose new cards.
             return Ok(tc);
         }
     }
@@ -374,8 +384,14 @@ fn vault_dir(vault_env: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
 
 /// Copy `src/<run>/*.md` into `dst/<run>/`. Never deletes, never overwrites a newer file,
 /// skips symlinks, bad names and files with secret-like lines. Returns the skipped-unsafe count.
+#[allow(clippy::too_many_lines, reason = "linear copy loop")]
 fn migrate(src: &Path, dst: &Path, dry: bool, out: &mut impl io::Write) -> Result<usize> {
     let mut bad = 0;
+    let mut newer = 0;
+    let mut copied = 0;
+    if fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
+        bail!("{} is a symlink; refusing to migrate", dst.display());
+    }
     let Ok(runs) = fs::read_dir(src) else {
         writeln!(out, "nothing to migrate: {} not found", src.display())?;
         return Ok(0);
@@ -437,6 +453,7 @@ fn migrate(src: &Path, dst: &Path, dry: bool, out: &mut impl io::Write) -> Resul
                     && t >= s
                 {
                     writeln!(out, "skip newer target {label}")?;
+                    newer += 1;
                     continue;
                 }
             }
@@ -451,19 +468,33 @@ fn migrate(src: &Path, dst: &Path, dry: bool, out: &mut impl io::Write) -> Resul
                 continue;
             }
             fs::create_dir_all(&dir)?;
-            let tmp = dir.join(format!(".{fname}.tmp"));
-            fs::write(&tmp, &text).with_context(|| format!("write {}", tmp.display()))?;
-            fs::rename(&tmp, &target)?;
+            if !fs::canonicalize(&dir)?.starts_with(fs::canonicalize(dst)?) {
+                writeln!(out, "skip outside target {rname}")?;
+                bad += 1;
+                continue;
+            }
+            init::write_atomic(&target, &text)?;
+            copied += 1;
             writeln!(out, "copied {label}")?;
         }
     }
     if !dry {
         fs::create_dir_all(dst)?;
         let marker = dst.join(".taskcard-native");
-        if !fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_symlink()) {
-            fs::write(&marker, "")?;
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).context("write marker"),
         }
     }
+    writeln!(
+        out,
+        "summary: {copied} copied, {newer} skipped (target newer), {bad} skipped (unsafe)"
+    )?;
     Ok(bad)
 }
 
@@ -824,6 +855,13 @@ mod tests {
         let v = tmp.0.join("v");
         fs::create_dir(&v).unwrap();
         let vs = v.to_str();
+        // no marker: legacy root even though the vault exists
+        assert_eq!(
+            root_dir(None, vs, Some("/h")).unwrap(),
+            PathBuf::from("/h/.agents/context")
+        );
+        fs::create_dir(v.join("taskcard")).unwrap();
+        fs::write(v.join("taskcard/.taskcard-native"), "").unwrap();
         assert_eq!(root_dir(None, vs, Some("/h")).unwrap(), v.join("taskcard"));
         // TASKCARD_HOME still wins
         assert_eq!(
@@ -843,6 +881,29 @@ mod tests {
             root_dir(None, link.to_str(), Some("/h")).unwrap(),
             PathBuf::from("/h/.agents/context")
         );
+    }
+
+    #[test]
+    fn migrate_refuses_symlinked_dst_and_planted_tmp() {
+        let tmp = Tmp::new("migrate2");
+        let (src, real, dst) = (tmp.0.join("src"), tmp.0.join("real"), tmp.0.join("dst"));
+        fs::create_dir_all(src.join("r1")).unwrap();
+        fs::create_dir_all(&real).unwrap();
+        fs::write(src.join("r1/a.md"), "x\n").unwrap();
+        std::os::unix::fs::symlink(&real, &dst).unwrap();
+        assert!(migrate(&src, &dst, false, &mut Vec::new()).is_err());
+        assert!(fs::read_dir(&real).unwrap().next().is_none());
+        // planted symlink at the temp name is not followed
+        fs::remove_file(&dst).unwrap();
+        fs::create_dir_all(dst.join("r1")).unwrap();
+        let victim = tmp.0.join("victim");
+        std::os::unix::fs::symlink(
+            &victim,
+            dst.join(format!("r1/.taskcard-tmp-{}", std::process::id())),
+        )
+        .unwrap();
+        assert!(migrate(&src, &dst, false, &mut Vec::new()).is_err());
+        assert!(!victim.exists());
     }
 
     #[test]
